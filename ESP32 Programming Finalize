@@ -1,0 +1,151 @@
+#define BLYNK_TEMPLATE_ID "TMPL6RxNiK6iv"
+#define BLYNK_TEMPLATE_NAME "Mini Project IoT"
+#define BLYNK_AUTH_TOKEN "7A0feZ2N3YnypdKoOWy6vWm1vhSxCh1Z"
+
+#define BLYNK_PRINT Serial
+
+#include <WiFi.h>
+#include <BlynkSimpleEsp32.h>
+#include "HX711.h"
+
+const char* ssid = "ssid";
+const char* password = "password";
+
+const int LOADCELL_DOUT_PIN = 16;
+const int LOADCELL_SCK_PIN = 4;
+const int RELAY_PIN = 25; 
+const float WEIGHT_THRESHOLD = 200.0;
+
+float calibration_factor = -271.5;
+
+HX711 scale;
+BlynkTimer timer;
+
+bool isScheduledFeeding = false;
+bool isManualOverride   = false;
+bool isWeightSensorOn   = true;
+
+void turnOffScheduledMotor() {
+  if (!isManualOverride) {
+    digitalWrite(RELAY_PIN, LOW);
+    Blynk.virtualWrite(V1, "Motor Deactivate");
+    Serial.println("Scheduled feeding complete. Motor stopped.");
+  }
+  isScheduledFeeding = false;
+}
+
+BLYNK_WRITE(V2) {
+  int scheduleTrigger = param.asInt();
+  
+  if (scheduleTrigger == 1) {
+    if (!isScheduledFeeding && !isManualOverride) {
+      Serial.println("Schedule Triggered! Activating motor for 3 seconds...");
+      
+      isScheduledFeeding = true;
+      digitalWrite(RELAY_PIN, HIGH);
+      Blynk.virtualWrite(V1, "Motor Activate");
+      
+      timer.setTimeout(3000L, turnOffScheduledMotor);
+    }
+  }
+}
+
+BLYNK_WRITE(V3) {
+  int switchState = param.asInt();
+  
+  if (switchState == 1) {
+    Serial.println("Manual Override Triggered: OFF");
+    isManualOverride = true;
+    digitalWrite(RELAY_PIN, HIGH);
+    Blynk.virtualWrite(V1, "Motor Activate");
+  } else {
+    Serial.println("Manual Override Triggered: ON");
+    isManualOverride = false;
+    digitalWrite(RELAY_PIN, LOW);
+    Blynk.virtualWrite(V1, "Motor Deactivate");
+  }
+}
+
+BLYNK_WRITE(V4) {
+  int sensorSwitch = param.asInt();
+  if (sensorSwitch == 1) {
+    isWeightSensorOn = true;
+    Serial.println("Weight Automation: ENABLED");
+  } else {
+    isWeightSensorOn = false;
+    Serial.println("Weight Automation: DISABLED");
+    
+    if (!isManualOverride && !isScheduledFeeding) {
+      digitalWrite(RELAY_PIN, HIGH);
+      Blynk.virtualWrite(V1, "Motor Activate");
+    }
+  }
+}
+
+void checkFeeder() {
+  if (!isWeightSensorOn) {
+    if (scale.is_ready()) {
+      float currentWeight = abs(scale.get_units(1));
+      Blynk.virtualWrite(V0, currentWeight);
+    }
+    return;
+  }
+
+  if (isScheduledFeeding || isManualOverride) {
+    if (scale.is_ready()) {
+      float currentWeight = abs(scale.get_units(1));
+      Blynk.virtualWrite(V0, currentWeight);
+    }
+    return;
+  }
+
+  if (scale.is_ready()) {
+    float rawWeight = scale.get_units(5);
+    float currentWeight = abs(rawWeight);
+    String relayState = "";
+    String blynkMessage = "";
+
+    if (currentWeight <= WEIGHT_THRESHOLD) {
+      digitalWrite(RELAY_PIN, HIGH);
+      relayState = "ON";
+      blynkMessage = "Motor Activate";
+    } else {
+      digitalWrite(RELAY_PIN, LOW);
+      relayState = "OFF";
+      blynkMessage = "Motor Deactivate";
+    }
+
+    Blynk.virtualWrite(V0, currentWeight);
+    Blynk.virtualWrite(V1, blynkMessage);
+
+    Serial.print("Raw: "); Serial.print(rawWeight, 1);
+    Serial.print("g | Absolute Weight: "); Serial.print(currentWeight, 1);
+    Serial.print("g | Motor Relay: "); Serial.println(relayState);
+    
+  } else {
+    Serial.println("HX711 not found. Check hardware connections!");
+    Blynk.virtualWrite(V1, "Feeder Error");
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  
+  pinMode(RELAY_PIN, OUTPUT);
+  digitalWrite(RELAY_PIN, HIGH);
+
+  Serial.println("Initializing the scale...");
+  scale.begin(LOADCELL_DOUT_PIN, LOADCELL_SCK_PIN);
+  scale.set_scale(calibration_factor);
+  scale.tare(); 
+  Serial.println("Tare complete. Scale is ready!");
+
+  Blynk.begin(BLYNK_AUTH_TOKEN, ssid, password);
+
+  timer.setInterval(500L, checkFeeder);
+}
+
+void loop() {
+  Blynk.run();
+  timer.run();
+}
